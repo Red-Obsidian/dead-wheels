@@ -119,6 +119,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:22px;background:var(--bloo
     <button class="btn" id="next" aria-label="Next track">⏭</button>
     <button class="btn ghost" id="shuf" aria-pressed="false">shuffle</button>
     <button class="btn ghost" id="rep" aria-pressed="false">repeat: off</button>
+    <button class="btn ghost" id="tabListen" aria-pressed="false">LISTEN TO TAB</button>
   </div>
   <p id="msg" role="status"></p>
   <div class="row vol"><label for="vol">Volume</label><input id="vol" type="range" min="0" max="100" value="80" aria-label="Volume"><output id="volo" for="vol">80%</output></div>
@@ -156,7 +157,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:22px;background:var(--bloo
 (function(){
 const $=id=>document.getElementById(id);
 const au=$('au'),app=$('app');
-let tracks=[],idx=-1,hist=[],shuffle=false,repeat='off',seeking=false,ctx,nodes,freq,raf=0;
+let tracks=[],idx=-1,hist=[],shuffle=false,repeat='off',seeking=false,ctx,nodes,freq,raf=0,mediaSource=null,tabSource=null,tabStream=null,usingTab=false;
 const msg=t=>{$('msg').textContent=t};
 
 /* ---------- audio graph: EQ -> boost -> compressor -> soft clip -> volume -> out ---------- */
@@ -171,7 +172,7 @@ function initAudio(){
   if(!AC){msg('Audio effects are unavailable here; playing without EQ.');return false}
   try{
   ctx=new AC();
-  const src=ctx.createMediaElementSource(au);
+  mediaSource=ctx.createMediaElementSource(au);
   const low=ctx.createBiquadFilter();low.type='lowshelf';low.frequency.value=140;
   const mid=ctx.createBiquadFilter();mid.type='peaking';mid.frequency.value=1000;mid.Q.value=.8;
   const hi=ctx.createBiquadFilter();hi.type='highshelf';hi.frequency.value=5000;
@@ -180,7 +181,7 @@ function initAudio(){
   const clip=ctx.createWaveShaper();clip.curve=softClip();clip.oversample='2x';
   const vol=ctx.createGain();
   const an=ctx.createAnalyser();an.fftSize=128;freq=new Uint8Array(an.frequencyBinCount);
-  src.connect(low);low.connect(mid);mid.connect(hi);hi.connect(boost);boost.connect(comp);comp.connect(clip);
+  mediaSource.connect(low);low.connect(mid);mid.connect(hi);hi.connect(boost);boost.connect(comp);comp.connect(clip);
   clip.connect(vol);vol.connect(ctx.destination);clip.connect(an);
   nodes={low,mid,hi,boost,vol,an};
   applyEq();vol.gain.value=$('vol').value/100;
@@ -250,6 +251,7 @@ function load(i){
   $('cur').textContent=$('dur').textContent='0:00';$('seek').value=0;render();
 }
 async function play(){
+  if(usingTab){msg('Stop tab listening before playing a local track.');return}
   if(!tracks.length){$('file').click();return}
   if(idx<0)load(0);
   const effectsReady=initAudio();
@@ -293,6 +295,41 @@ $('rep').onclick=e=>{
   const modes=['off','all','one'];repeat=modes[(modes.indexOf(repeat)+1)%3];
   const b=e.currentTarget;b.textContent='repeat: '+repeat;b.classList.toggle('on',repeat!=='off');b.setAttribute('aria-pressed',repeat!=='off');
 };
+
+/* ---------- listen to another browser tab ---------- */
+function setTabButton(active){
+  const b=$('tabListen');b.textContent=active?'STOP TAB AUDIO':'LISTEN TO TAB';
+  b.classList.toggle('on',active);b.setAttribute('aria-pressed',String(active));
+}
+function stopTabListen(showMessage=true){
+  if(tabStream)tabStream.getTracks().forEach(track=>track.stop());
+  if(tabSource){try{tabSource.disconnect()}catch(_){}tabSource=null}
+  if(mediaSource&&nodes){try{mediaSource.connect(nodes.low)}catch(_){}}
+  tabStream=null;usingTab=false;setTabButton(false);
+  if(showMessage)msg('Tab audio stopped.');
+}
+async function startTabListen(){
+  if(!navigator.mediaDevices?.getDisplayMedia){msg('Tab audio capture needs a supported browser and a secure HTTPS page.');return}
+  if(!initAudio())return;
+  try{
+    if(ctx.state==='suspended')await ctx.resume();
+    const captured=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+    const audioTracks=captured.getAudioTracks();
+    if(!audioTracks.length){captured.getTracks().forEach(track=>track.stop());msg('No tab audio received. Choose a browser tab and enable “Share tab audio”.');return}
+    if(tabSource){try{tabSource.disconnect()}catch(_){}}
+    if(mediaSource){try{mediaSource.disconnect()}catch(_){}}
+    tabStream=captured;
+    tabSource=ctx.createMediaStreamSource(new MediaStream(audioTracks));
+    tabSource.connect(nodes.low);
+    usingTab=true;au.pause();setTabButton(true);
+    msg('Listening to the shared tab. Choose “Stop sharing” in the browser or press STOP TAB AUDIO to finish.');
+    audioTracks.forEach(track=>track.addEventListener('ended',()=>{if(usingTab)stopTabListen(true)},{once:true}));
+  }catch(error){
+    if(error.name==='NotAllowedError')msg('Tab audio sharing was cancelled.');
+    else msg('Could not capture tab audio. Try again and select a browser tab with “Share tab audio” enabled.');
+  }
+}
+$('tabListen').addEventListener('click',()=>usingTab?stopTabListen():startTabListen());
 
 /* ---------- audio element events ---------- */
 au.addEventListener('play',()=>{app.classList.add('playing');$('play').textContent='PAUSE';if(!raf&&nodes)frame()});
